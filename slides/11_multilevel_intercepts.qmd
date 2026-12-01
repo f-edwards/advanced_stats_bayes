@@ -1,0 +1,698 @@
+---
+title: "Multilevel models, part 1"
+author: "Frank Edwards"
+format: 
+  beamer:
+    theme: metropolis
+execute: 
+  echo: true
+knitr: 
+  opts_chunk:
+    warning: false
+    size: "tiny"
+    fig.align: "center"
+---
+
+```{r setup, include=FALSE}
+library(rethinking)
+library(gridExtra)
+library(tidyverse)
+library(gapminder)
+library(brms)
+library(tidybayes)
+library(patchwork)
+set.seed(1)
+select<-dplyr::select
+
+knitr::opts_chunk$set(tidy = FALSE)
+theme_set(theme_bw())
+def.chunk.hook  <- knitr::knit_hooks$get("chunk")
+knitr::knit_hooks$set(chunk = function(x, options) {
+  x <- def.chunk.hook(x, options)
+  ifelse(options$size != "normalsize", paste0("\\", options$size,"\n\n", x, "\n\n \\normalsize"), x)
+})
+knitr::opts_chunk$set(warning=FALSE, message=FALSE, tidy = F, size = "small")
+```
+
+# Multilevel data 
+
+## When your data has structure
+
+**Many natural and social processes have inherent groupings**
+
+- Organisms live within ecosystems \pause
+- People live within neighborhoods (within cities) \pause
+- Students learn within classrooms (within schools, within districts, ...) \pause
+
+## Structured data are often clustered
+
+These groups often lead to patterns in our data called *clustering*
+
+- Variables are often correlated within clusters
+- These correlations can be due to observed variables
+- But they can also be due to unobserved (or unobservable) features of each cluster
+- If we don't account for clustering, our inferences will be misleading
+
+## Gapminder data
+
+Let's look at these data on variation in life expectancy, population, and per capita GDP across countries over time
+
+```{r}
+### install.packages("gapminder")
+library(gapminder)
+gapminder |> sample_n(5)
+```
+
+## A life expectancy model
+
+Say we want to learn something about average mortality rates within a country. We could fit a model for life expectancy $L$.
+
+$$L_i \sim \textrm{Normal}(\mu, \sigma)$$
+$$\mu_i = \alpha$$
+$$\alpha \sim \textrm{Normal}(55, 15)$$
+$$\sigma \sim \textrm{Exponential}(0.5)$$
+
+## Estimating the model
+
+This model, with no included parameters for group differences, is called a *complete pooling* model. Data from all groups is used to estimate a single global parameter.
+
+```{r size = "tiny", results = "hide", cache = T}
+priors <- c(set_prior("normal(55,15)", class = "Intercept"),
+            set_prior("exponential(1)", class = "sigma"))
+
+m_complete_pooling <- brm(lifeExp ~ 1,
+                          data = gapminder,
+                          prior = priors)
+```
+
+## Visualizing the model
+
+```{r size = "tiny", fig.height = 4}
+sim_dat <- data.frame(country = unique(gapminder$country))
+### draw posterior predictions of L for each country
+sim_dat <- sim_dat |> 
+  add_epred_draws(m_complete_pooling)
+# plot
+ggplot(sim_dat, 
+       aes(y = country, 
+           x = .epred)) + 
+  stat_pointinterval(.width=c(0,0.8), point_size=0)+
+  labs(y = "", x = "Cross-period average life expectancy")
+```
+
+## Weird - what happened?
+
+- An *intercept is a mean* 
+- Expected values in a complete pooling intercept-only model will be approximately equal to the empirical mean of the data
+
+```{r size = "tiny"}
+fixef(m_complete_pooling)
+mean(gapminder$lifeExp)
+```
+
+## When to avoid complete pooling
+
+Sometimes units in the data have features that make them similar to other units. 
+
+- Repeated observations of countries over time (longitudinal or time series data)
+- Observations of many countries from the same time-period (cross-sectional data)
+- Countries are nested within larger geographies (regions, continents, regions)
+- We can adjust our models to learn from these features and improve inference
+
+## Life expectancy in the data
+
+```{r fig.height = 4}
+ggplot(gapminder, aes(x = lifeExp)) + 
+  geom_density()
+```
+
+## One source of clustering: geography
+
+```{r fig.height = 4}
+ggplot(gapminder, aes(x = lifeExp, color = continent)) + 
+  geom_density()
+```
+
+## More geographic clustering
+
+```{r size = "tiny", fig.height = 4}
+ggplot(gapminder, aes(x = lifeExp, color = country)) + 
+  geom_density() + 
+  facet_wrap(~continent) + 
+  guides(color = "none")
+```
+
+## Temporal clustering
+
+```{r size = "tiny", fig.height = 4}
+ggplot(gapminder, aes(y = lifeExp, x = year)) + 
+  geom_point() + 
+  geom_smooth()
+```
+
+## Temporal and geographic clustering
+
+```{r size = "tiny", fig.height = 4}
+ggplot(gapminder, aes(y = lifeExp, x = year, 
+                      color = continent)) + 
+  geom_jitter(alpha = 0.3) + 
+  geom_smooth(method = "lm")
+```
+
+# Intercepts as regression parameters
+
+## Intercepts as group means
+
+Say we want to learn something about average mortality rates within a country. We could fit a model for life expectancy $L$ with an *intercept* for each.
+
+$$L_i \sim \textrm{Normal}(\mu, \sigma)$$
+$$\mu_i = \alpha_i$$
+$$\alpha \sim \textrm{Normal}(55, 15)$$
+$$\sigma \sim \textrm{Exponential}(0.5)$$
+
+## Estimating the country intercept model
+
+```{r results = "hide" , size = "scriptsize", results = "hide"}
+priors <- c(set_prior("normal(55, 15)", class = "b"),
+            set_prior("exponential(0.5)", class = "sigma"))
+# one intercept (b) for each country
+m_no_pooling <- brm(lifeExp~-1+ factor(country),
+                    data = gapminder,
+                    prior = priors,
+                    cores = 4)
+```
+
+## I'm sorry to show this to you
+
+```{r size = "tiny"}
+m_no_pooling
+```
+
+## What an intercept means in practice
+
+Intercepts are the weighted average of the *empirical mean* of the group and the prior. In this case, for country $j$ 
+
+$$\alpha_j \propto \bar{L_j} \times p(\alpha_j)$$
+
+```{r echo = F, fig.height = 5}
+sim_dat <- data.frame(country = unique(gapminder$country))
+### draw posterior expected values of L for each country
+sim_dat <- sim_dat |> 
+  add_epred_draws(m_no_pooling) |> 
+  arrange(.epred) # sort by expected value
+levels <- unique(sim_dat$country) 
+sim_dat <- sim_dat |> 
+  mutate(country = factor(country, levels = levels)) # relevel the factor 
+# plot
+ggplot(sim_dat, 
+       aes(y = country, 
+           x = .epred)) + 
+  stat_pointinterval(.width = c(0.0,0.8), point_size = 0)+
+  labs(y = "", x = "Cross-period average life expectancy")
+```
+
+## Bayesian regularization and intercepts with b~N(55,15)
+
+```{r echo = F}
+# attach empirical means
+gapminder |> 
+  group_by(country) |> 
+  summarize(Lbar = mean(lifeExp)) |> 
+  right_join(sim_dat |> 
+               group_by(country) |> 
+               summarize(a_bar = mean(.epred))) |> 
+  arrange(Lbar) |> 
+  mutate(country = factor(country, levels = country)) |> 
+  ggplot(aes(x = Lbar, y = country)) + 
+  geom_point(alpha = 0.5) + 
+  geom_point(aes(x = a_bar), color = 2, alpha = 0.5) + 
+  geom_vline(aes(xintercept = 55)) + 
+  labs(x = "lifeExp", y = "", subtitle = "Red is posterior, black is empirical") 
+```
+
+## Bayesian regularization and intercepts with b~N(55,15)
+
+```{r echo = F}
+# attach empirical means
+gapminder |> 
+  group_by(country) |> 
+  summarize(Lbar = mean(lifeExp)) |> 
+  right_join(sim_dat |> 
+               group_by(country) |> 
+               summarize(a_bar = mean(.epred))) |> 
+  mutate(diff = a_bar - Lbar) |> 
+  ggplot(aes(x = Lbar, y = diff, color = diff)) + 
+  geom_point() + 
+  geom_vline(aes(xintercept = 55)) + 
+  geom_hline(aes(yintercept = 0)) + 
+  scale_color_viridis_c() + 
+  labs(x = "Empirical mean lifeExp", y = "shrinkage")
+```
+
+## Regularization
+
+Our model *regularizes* (or shrinks) intercept estimates by gently nudging them toward the prior. 
+
+This shift is larger when:
+
+- The prior is narrow (strong)
+- The group mean is far away from the global mean 
+- We have few observations for a unit
+
+This shift is smaller when:
+
+- The prior is wide (weak)
+- The group mean is close to the global mean
+- We have many observations for a unit
+
+## No-pooling models
+
+Our current approach estimates country intercepts with two pieces of information:
+
+1. The observed (maximum 12) years of data on country-level life expectancy, assumed to follow a Normal likelihood
+2. Our prior that country-level life expectancy follows a Normal(55, 15)
+
+These estimates ignore any information on life expectancy from *other* countries. 
+
+## What goes into a no-pooling model
+
+- In frequentist models, estimated intercepts are equal to empirical group means
+- Often called a 'fixed effects' model
+- Bayesian approach is similar, but with regularization from the prior
+- This approach typically *overfits* the data, and makes for poor prediction, unless we have a lot of data on each unit or use strong priors
+
+## The partial pooling alternative
+
+- The complete pooling approach assumes all units are the same
+- The no-pooling approach assumes all units are different
+- The *partial pooling* approach assumes that all units are different, but come from the same larger population
+
+## Partial pooling: the basic approach
+
+By adding a little complexity to our model, we can split the difference between the complete pooling and no pooling approach.
+
+- We will still estimate an intercept for each country
+- But we'd also like to leverage information *across* countries
+- After all, each country is a subset of the broader population of countries
+- We achieve this by adding an *adaptive prior*, estimated from the data, to our intercept
+
+## Adding the adaptive prior
+
+$$L_i \sim \textrm{Normal}(\mu, \sigma)$$
+$$\mu_i = \alpha_i$$
+
+$$\alpha \sim \textrm{Normal}(\bar{\alpha}, \sigma_\alpha)$$
+
+$$\sigma \sim \textrm{Exponential}(0.5)$$
+$$\sigma_\alpha \sim \textrm{Exponential}(0.5)$$
+$$\bar{\alpha} \sim \textrm{Normal}(55,15)$$
+
+Now $\alpha$ has priors for its *hyperparameter*. We will estimate our prior for the variance of $\alpha$ from the data itself. This makes our model *multi-level*.
+
+## Estimating the partial pooling model
+
+```{r size = "tiny", results = "hide"}
+priors <- c(
+  set_prior("normal(55, 15)", class = "Intercept"),
+  set_prior("exponential(0.5)", class = "sigma"),
+  set_prior("exponential(0.5)", class = "sd")) # the adaptive prior
+# one intercept (b) for each country
+m_partial_pooling <- brm(lifeExp ~ (1|country),
+                         data = gapminder,
+                         prior = priors,
+                         cores = 4,
+                         iter = 1e4)
+```
+
+## Visualizing the posterior
+
+```{r echo = F}
+sim_dat <- data.frame(country = unique(gapminder$country))
+### draw posterior expected values of L for each country
+plot_datPP <- sim_dat |> 
+  add_epred_draws(m_partial_pooling) |> 
+  group_by(country) |> 
+  summarize(.epred = mean(.epred)) |> 
+  arrange(.epred)
+plot_datNP <- sim_dat |> 
+  add_epred_draws(m_no_pooling) |> 
+  group_by(country) |> 
+  summarize(.epred = mean(.epred))
+plot_datCP<- sim_dat |> 
+  add_epred_draws(m_complete_pooling)|> 
+  group_by(country) |> 
+  summarize(.epred = mean(.epred))
+
+plot_dat_all<-plot_datCP |> 
+  mutate(model = "Complete pooling") |> 
+  bind_rows(plot_datNP |> 
+              mutate(model = "No pooling")) |> 
+  bind_rows(plot_datPP |> 
+              mutate(model = "Partial pooling")) 
+
+levels <- unique(plot_datPP$country)
+plot_dat_all <- plot_dat_all |> 
+  mutate(country = factor(country, levels = levels))
+# plot
+ggplot(plot_dat_all, 
+       aes(y = country, 
+           x = .epred,
+           color = model)) + 
+  geom_point(alpha = 0.5) + 
+  scale_color_viridis_d()
+```
+
+## Examining the output
+
+```{r size = "tiny"}
+m_partial_pooling
+```
+
+## What did we find? 
+
+One notable finding: there is more variation *between* countries ($\sigma_\alpha$) than *within* countries ($\sigma$)
+
+We can compute an intra-class correlation ($\textrm{ICC}=\frac{\sigma_\alpha}{\sigma + \sigma_\alpha}$) from the posterior to directly evaluate.
+
+```{r size = "tiny"}
+pp_post <- as_draws_df(m_partial_pooling) 
+# compute ICC
+pp_post <- pp_post |> 
+  mutate(ICC = sd_country__Intercept/(sigma + sd_country__Intercept))
+# posterior interval
+round(quantile(pp_post$ICC, c(0.05, 0.5, 0.95)), 2)
+```
+
+## Tadpole survival
+
+Let's see how this works with data on the survival of reed frog tadpoles. The experiment evaluated how population density and size affected the likelihood that tadpoles were eaten by predators
+
+```{r size = "tiny"}
+data(reedfrogs)
+# add a tank ID
+reedfrogs <- reedfrogs |> 
+  mutate(tank = 1:n())
+head(reedfrogs)
+```
+
+## The complete pooling approach
+
+Let's estimate survival probability $surv$ for the population of tanks with the following model. This model has one intercept for all tanks. The number of tadpoles in each tank is density $d$
+
+$$s_i \sim Binomial(d, p)$$
+$$p = \alpha$$
+$$\alpha \sim \textrm{Normal}(0, 1.5)$$
+
+```{r size = "tiny", results = "hide"}
+priors <- c(set_prior("normal(0,1.5)", class = "Intercept"))
+
+m_tad_CP <- brm(surv|trials(density) ~ 1,
+                data = reedfrogs,
+                prior = priors,
+                family = "binomial")
+```
+
+## Check the posterior for p
+
+```{r size = "tiny", fig.height = 3}
+sim_dat <- reedfrogs |> 
+  add_epred_draws(m_tad_CP)
+ggplot(sim_dat, aes(x = tank, y = surv/density)) + 
+  geom_point(color = 2) + 
+  stat_pointinterval(aes(y = .epred/density),
+                     .width = c(0.0,0.8), point_size = 0)+
+  labs(y = "p")
+```
+
+## The complete pooling model
+
+- Generates a very precise prediction 
+- Makes the same prediction for every tank in the pond
+- *Underfits* the data. We can make much better predictions by estimating a more complex model.
+
+## The no pooling model
+
+OK - so there are big differences among tanks, and the complete pooling approach underfits the data. Let's estimate tank-specific intercepts (fixed effects, dummy variable model)
+
+$$s_i \sim Binomial(d_i, p_i)$$
+$$p_i = \alpha_t$$
+$$\alpha_t \sim \textrm{Normal}(0, 1.5)$$
+
+```{r size = "tiny", results = "hide"}
+priors <- set_prior("normal(0,1.5)", class = "b")
+
+m_tad_NP <- brm(surv|trials(density) ~ -1 + factor(tank),
+                data = reedfrogs,
+                prior = priors,
+                family = "binomial")
+
+```
+
+## Check the posterior for $p$
+
+```{r echo = F}
+sim_dat <- reedfrogs |> 
+  add_epred_draws(m_tad_NP)
+ggplot(sim_dat, aes(x = tank, y = .epred/density)) + 
+  stat_pointinterval(.width = c(0.0,0.8), size = 0.5)+
+  labs(y = "p", subtitle = "Black is posterior mean, red is empirical mean") + 
+  geom_point(data = reedfrogs, aes(x = tank, y = surv/density), color = 2)
+```
+
+## The partial pooling (multilevel) approach
+
+Now, we will use an adaptive prior for tank intercepts for each tank $j$. The prior for $\alpha$ has it's own prior, with *hyper-parameters* estimated from the data. 
+
+$$s_i \sim \textrm{Binomial}(d_i, p_i)$$
+$$p_i = \beta_0 + \alpha_t$$
+$$\alpha_t \sim \textrm{Normal}(0, \sigma_t)$$
+$$\beta_0 \sim \textrm{Normal}(0, 1.5)$$
+$$\sigma_t \sim \textrm{Exponential}(1)$$
+
+## Estimating the model
+
+```{r results = "hide"}
+priors <- c(set_prior("normal(0,1.5)", class = "Intercept"),
+            set_prior("exponential(1)", class = "sd"))
+
+m_tad_PP <- brm(surv|trials(density) ~ (1|tank),
+                data = reedfrogs,
+                prior = priors,
+                family = "binomial",
+                cores = 4)
+```
+
+## Taking a look at what we've got here
+
+```{r size = "tiny"}
+m_tad_PP
+```
+
+- $\beta_0$: the center of the distribution of tank intercepts
+- $\sigma$: the standard deviation of tank intercepts
+
+## Taking a look at what we've got here: tank intercepts
+
+```{r size = "tiny"}
+post <- as_draws_df(m_tad_PP)
+glimpse(post)
+```
+
+## Comparing model inferences
+
+```{r echo = F}
+plot_datCP <- reedfrogs |> 
+  add_epred_draws(m_tad_CP) |> 
+  group_by(tank) |> 
+  summarize(.epred = mean(.epred))
+plot_datNP <- reedfrogs |> 
+  add_epred_draws(m_tad_NP)|> 
+  group_by(tank) |> 
+  summarize(.epred = mean(.epred))
+plot_datPP <- reedfrogs |> 
+  add_epred_draws(m_tad_PP)|> 
+  group_by(tank) |> 
+  summarize(.epred = mean(.epred))
+
+plot_dat_all<-plot_datCP |> 
+  mutate(model = "Complete pooling") |> 
+  bind_rows(plot_datNP |> 
+              mutate(model = "No pooling")) |> 
+  bind_rows(plot_datPP |> 
+              mutate(model = "Partial pooling")) |> 
+  bind_rows(reedfrogs |> 
+              rename(.epred = surv) |> 
+              mutate(model = "empirical") |> 
+              select(tank, .epred, model)) |> 
+  left_join(reedfrogs)
+
+ggplot(plot_dat_all, 
+       aes(x = tank, 
+           y = .epred/density,
+           color = model)) + 
+  geom_point() + 
+  labs(y = "Survival probability") + 
+  scale_color_viridis_d()
+```
+
+## Comparing model inferences: error
+
+```{r echo = F}
+ggplot(plot_dat_all |> 
+         filter(model!="empirical"), 
+       aes(x = tank, 
+           y = abs(surv/density - .epred/density),
+           color = model)) + 
+  geom_point() +
+  labs(y = "Absolute difference from observed")
+```
+
+## Comparing models: WAIC
+
+```{r size = "tiny", warning = F}
+w1 <- waic(m_tad_CP)
+w2 <- waic(m_tad_NP)
+w3 <- waic(m_tad_PP)
+loo_compare(w1, w2, w3)
+```
+
+## The impact of the partial pooling model on the posterior
+
+- Ordinary Bayesian models *shrink* posterior estimates toward the prior
+- Multilevel models shrink posterior estimates toward the group or cluster mean
+- The effect is less pronounced when there is more data in a cluster
+- When we have a lot of data, the partial pooling estimate is indistinguishable from the no pooling estimate
+
+# Clustering at more than one level
+
+## How many levels of clustering are there here?
+
+```{r}
+head(gapminder)
+```
+
+## Let's start with a model with varying country intercepts
+
+We'll account for change over time with a simple linear term. We'll center and scale life expectancy as $L$. 
+
+$$L_i \sim \textrm{Normal}(\mu, \sigma)$$
+$$\mu_i = \alpha_{ci} + \beta \times t_i$$
+$$\alpha_{ci} \sim \textrm{Normal} (\bar{\alpha}, \sigma_\alpha)$$
+$$\beta \sim \textrm{Normal}(0,2)$$
+$$\bar{\alpha} \sim \textrm{Normal}(0,1)$$
+$$\sigma_{\alpha} \sim \textrm{Exponential}(0.5)$$
+$$\sigma \sim \textrm{Exponential}(0.5)$$
+
+## Estimating the model
+
+```{r size = "tiny", results = "hide"}
+dat<-gapminder |> 
+  mutate(L_c = (lifeExp - mean(lifeExp)) / sd(lifeExp),
+         country = factor(country),
+         year_c = (year - min(year))/5,
+         continent = factor(continent)) |> 
+  select(lifeExp, L_c, country, year, year_c, continent)
+
+priors <- c(set_prior("normal(0,2)", class = "b"),
+            set_prior("normal(0,1)", class = "Intercept"),
+            set_prior("exponential(0.5)", class = "sigma"),
+            set_prior("exponential(0.5)", class = "sd"))
+
+m_gm1 <- brm(L_c ~ year_c + (1|country),
+             prior = priors,
+             cores = 4,
+             iter = 3e4,
+             data = dat)
+```
+
+## Within-cluster and between-cluster variance
+
+```{r size = "tiny", fig.height = 4}
+post<-as_draws_df(m_gm1) |> 
+  select(sd_country__Intercept, sigma) |> 
+  pivot_longer(cols = everything())
+ggplot(post, aes(x = value, fill = name)) + 
+  geom_density() 
+```
+
+## Adding more than one cluster variable
+
+We know that countries are nested within continents. Perhaps much of the variation in country life expectancy is a function of continent-wide differences. 
+
+$$L_i \sim \textrm{Normal}(\mu, \sigma)$$
+$$\mu_i = \alpha_{[country]i} + \gamma_{[continent]i} + \beta \times year_i$$
+$$\alpha_{[country]} \sim \textrm{Normal} (0, \sigma_\alpha)$$
+$$\gamma_{[continent]} \sim \textrm{Normal}(0, \sigma_\gamma)$$
+$$\beta \sim \textrm{Normal}(0,2)$$
+$$\sigma_{\alpha} \sim \textrm{Exponential}(1)$$
+$$\sigma_{\gamma} \sim \textrm{Exponential}(1)$$
+$$\sigma \sim \textrm{Exponential}(1)$$s
+
+## Estimating the model
+
+Note the increased iterations - this often helps when your Rhat or n_eff is low (common in complex models).
+
+```{r results = "hide", cache=T}
+priors <- c(set_prior("normal(0,2)", class = "b"),
+            set_prior("normal(0,1)", class = "Intercept"),
+            set_prior("exponential(0.5)", class = "sigma"),
+            set_prior("exponential(0.5)", class = "sd"))
+
+m_gm2 <- brm(L_c ~ year_c + (1|continent/country),
+             prior = priors,
+             cores = 4,
+             iter = 1e4,
+             data = dat,
+             control = list(adapt_delta = 0.9))
+
+```
+
+## Within-cluster and between-cluster variance
+
+```{r size = "tiny", fig.height = 4}
+post<-as_draws_df(m_gm2) |> 
+  select('sd_continent:country__Intercept', 'sd_continent__Intercept', 'sigma') |> 
+  pivot_longer(cols = everything())
+ggplot(post, aes(x = value)) + 
+  geom_density() + 
+  facet_wrap(~name, scales = "free")
+```
+
+## Checking the posterior 
+
+```{r size = "tiny"}
+m_gm2
+```
+
+## Checking the chains
+
+```{r size = "tiny", fig.height = 4}
+post <- as_draws_df(m_gm2)
+p1 <- ggplot(post,
+       aes(x = .iteration, color = .chain, y = sd_continent__Intercept)) + 
+  geom_line(alpha = 0.75)
+p2 <- ggplot(post,
+       aes(x = .iteration, color = .chain, y = `sd_continent:country__Intercept`)) + 
+  geom_line(alpha = 0.75)
+p1+p2
+```
+
+
+## Evaluating fit of the two models
+
+```{r}
+loo_compare(waic(m_gm1), waic(m_gm2))
+```
+
+## Summary
+
+Multilevel models are very flexible and useful for modeling:
+
+- Repeat observations of units over time
+- Data with clusters \pause
+
+Multilevel models
+
+- Shrink estimates toward group means (like priors!)
+- Provide variance estimates across and within clusters
+- Allow for flexible posterior inference \pause

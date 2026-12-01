@@ -70,6 +70,8 @@ sim_dat_m0 <- sim_dat |>
   add_predicted_draws(m0, value = "m0_pred") 
 sim_dat_m1 <- sim_dat |> 
   add_predicted_draws(m1, value = "m1_pred") 
+
+predicted_draws(m0, newdata = d)
 ```
 
 ## Expected admissions for 1000 applicants
@@ -157,6 +159,13 @@ priors <- c(set_prior("normal(0,1)", class = "Intercept"),
 
 m_admit <- brm(admit | trials(applications) ~ 
                  applicant.gender, 
+               family = "beta_binomial",
+               data = d,
+               prior = priors,
+               cores = 4)
+
+m_admit2 <- brm(admit | trials(applications) ~ 
+                 applicant.gender + dept, 
                family = "beta_binomial",
                data = d,
                prior = priors,

@@ -1,0 +1,7 @@
+---
+title: "Advanced Stats HW11"
+author: "Frank Edwards"
+format: pdf
+---
+
+Answer Rethinking questions 13E1-13E5, 13H1

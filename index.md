@@ -278,8 +278,6 @@ Reading: Rethinking Chapter 13
 		- Cross-classification
 	- Formula syntax for multilevel models (lme4)
 
-- HW 11: Due 11/24 (extended for ASC)
-
 **Week 13** 
 
 Reading: Rethinking Chapter 14.1-14.2
@@ -290,27 +288,25 @@ Reading: Rethinking Chapter 14.1-14.2
 	- Prior choice
 	- Posterior inference
 
-- HW 12: Due 11/24 (same hw as week 12)
-
 **Week 14**
 
 Reading: Rethinking 14.3 
 
-- 12/1: Instrumental variables
+- 12/1: Instrumental variables, Gaussian Processes
 	- DAGs and IVs
 	- Estimation
 	- Other approaches to causal inference with observational data
 
-- HW 13: Due 12/6 
+- HW 11: Due 12/6 
 
 **Week 15**
 
 Reading: Rethinking 14.5 
 
-- 12/8: Gaussian processes
+- 12/8: 
 	- Introduction to GP
 	- Estimation of exact GP
 	- Estimation of approximate GP
 	- GP as spatial model
 
-- HW 14: Due 12/13
+- HW 12: Due 12/13
